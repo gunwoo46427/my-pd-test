@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>안경광학 측정 도구 (PD & NPC)</title>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils"></script>
+
+    <style>
+        body {
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            background-color: #ffffff;
+            font-family: sans-serif;
+        }
+        #ui-panel {
+            width: 100%;
+            padding: 15px;
+            background: #f8f9fa;
+            border-bottom: 1px solid #dddddd;
+            text-align: center;
+            z-index: 10;
+        }
+        .data-item {
+            margin: 5px 0;
+            font-size: 18px;
+        }
+        #video-wrapper {
+            position: relative;
+            width: 100%;
+            max-width: 640px;
+            margin-top: 10px;
+        }
+        video {
+            display: none;
+        }
+        canvas {
+            width: 100%;
+            height: auto;
+            border-radius: 8px;
+        }
+        button {
+            padding: 10px 20px;
+            font-size: 16px;
+            cursor: pointer;
+            background-color: #007bff;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            margin-top: 10px;
+        }
+    </style>
+</head>
+<body>
+
+<div id="ui-panel">
+    <div class="data-item">동공간 거리 (Pupillary Distance): <span id="pd-text">0</span> mm</div>
+    <div class="data-item">검사 거리 (Distance): <span id="z-text">0</span> cm</div>
+    <div class="data-item" style="color: #d9534f;">폭주 근점 (NPC) 기록: <span id="npc-text">-</span> cm</div>
+    <button id="record-btn">파괴점 (Break point) 기록</button>
+</div>
+
+<div id="video-wrapper">
+    <video id="input-video"></video>
+    <canvas id="output-canvas"></canvas>
+</div>
+
+<script>
+    const videoElement = document.getElementById('input-video');
+    const canvasElement = document.getElementById('output-canvas');
+    const canvasCtx = canvasElement.getContext('2d');
+    
+    const pdText = document.getElementById('pd-text');
+    const zText = document.getElementById('z-text');
+    const npcText = document.getElementById('npc-text');
+    const recordBtn = document.getElementById('record-btn');
+
+    // 갤럭시 Z 플립6 기준 상수 (이론값)
+    // 이 값은 나중에 실제 자로 재보면서 조정하면 됩니다.
+    const FLIP6_CONSTANT = 433.7;
+    const HVID = 11.7; // 평균 홍채 직경 (Horizontal Visible Iris Diameter)
+
+    function onResults(results) {
+        // 캔버스 크기 설정
+        canvasElement.width = videoElement.videoWidth;
+        canvasElement.height = videoElement.videoHeight;
+
+        canvasCtx.save();
+        canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+        
+        // 카메라 화면 그리기
+        canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+
+        if (results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {
+            const landmarks = results.multiFaceLandmarks[0];
+
+            // 랜드마크 번호 안내
+            // 468: 왼쪽 동공 중심 (Pupil center)
+            // 473: 오른쪽 동공 중심 (Pupil center)
+            // 469, 471: 홍채 양 끝점
+            const leftPupil = landmarks[468];
+            const rightPupil = landmarks[473];
+            const irisLeftEdge = landmarks[469];
+            const irisRightEdge = landmarks[471];
+
+            // 1. 픽셀 단위 계산
+            // 두 동공 사이의 픽셀 거리
+            const pdPixel = Math.sqrt(
+                Math.pow((rightPupil.x - leftPupil.x) * canvasElement.width, 2) +
+                Math.pow((rightPupil.y - leftPupil.y) * canvasElement.height, 2)
+            );
+
+            // 홍채의 픽셀 너비
+            const irisPixelWidth = Math.sqrt(
+                Math.pow((irisRightEdge.x - irisLeftEdge.x) * canvasElement.width, 2) +
+                Math.pow((irisRightEdge.y - irisLeftEdge.y) * canvasElement.height, 2)
+            );
+
+            // 2. 실제 단위로 변환 (mm, cm)
+            // 동공간 거리 (PD) 계산
+            const currentPD = (pdPixel * HVID) / irisPixelWidth;
+            
+            // 카메라와 눈 사이의 거리 (Z) 계산
+            const currentZ = (FLIP6_CONSTANT / irisPixelWidth) * 10;
+
+            // 화면에 숫자 표시
+            pdText.innerText = currentPD.toFixed(1);
+            zText.innerText = currentZ.toFixed(1);
+
+            // 시각적 피드백 (동공에 점 찍기)
+            drawPoint(leftPupil.x * canvasElement.width, leftPupil.y * canvasElement.height, 'blue');
+            drawPoint(rightPupil.x * canvasElement.width, rightPupil.y * canvasElement.height, 'blue');
+        }
+        canvasCtx.restore();
+    }
+
+    function drawPoint(x, y, color) {
+        canvasCtx.beginPath();
+        canvasCtx.arc(x, y, 4, 0, 2 * Math.PI);
+        canvasCtx.fillStyle = color;
+        canvasCtx.fill();
+    }
+
+    // 버튼 클릭 시 현재 거리를 NPC 결과로 기록
+    recordBtn.addEventListener('click', () => {
+        npcText.innerText = zText.innerText;
+    });
+
+    // 미디어파이프 설정
+    const faceMesh = new FaceMesh({locateFile: (file) => {
+        return `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`;
+    }});
+
+    faceMesh.setOptions({
+        maxNumFaces: 1,
+        refineLandmarks: true, // 홍채 추적 활성화
+        minDetectionConfidence: 0.5,
+        minTrackingConfidence: 0.5
+    });
+
+    faceMesh.onResults(onResults);
+
+    // 카메라 시작
+    const camera = new Camera(videoElement, {
+        onFrame: async () => {
+            await faceMesh.send({image: videoElement});
+        },
+        width: 640,
+        height: 480
+    });
+    camera.start();
+</script>
+
+</body>
+</html>
